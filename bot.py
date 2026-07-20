@@ -128,13 +128,16 @@ def upsert_user(telegram_id: int, name: str, credits: int = None):
     write_users_raw(serialize_users(users))
 
 
-def decrement_credit(telegram_id: int):
+def decrement_credit(telegram_id: int) -> int:
+    """Decrement the user's credit count by 1 and return the new balance."""
     raw = read_users_raw()
     users = parse_users(raw)
     tid = str(telegram_id)
     if tid in users:
         users[tid]["credits"] = max(0, users[tid]["credits"] - 1)
         write_users_raw(serialize_users(users))
+        return users[tid]["credits"]
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +401,8 @@ async def handle_filename_request(update: Update, context: ContextTypes.DEFAULT_
 
     # Only decrement credit after confirmed successful send
     try:
-        decrement_credit(telegram_id)
+        new_balance = decrement_credit(telegram_id)
+        await update.message.reply_text(f"1 credit used. Remaining balance: {new_balance}.")
     except Exception:
         # File was already sent successfully; log but don't alarm the user.
         logger.exception("Failed to decrement credit for user %s after successful send", telegram_id)
