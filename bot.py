@@ -4,9 +4,8 @@ Honest Notes Telegram Bot
 Handles registration, credit checks, and file delivery for the Honest Notes
 system. Reads/writes users.txt via a Google Apps Script Web App (no OAuth
 needed on this side). Reads filenames.txt via a plain public Drive link.
-Downloads note files via plain public Drive links, stamps them with the
-requester's name + the HONEST-LOCK marker, and sends them back as .honest
-Telegram document attachments.
+Downloads PDF note files via plain public Drive links, packages each PDF with
+an owner manifest, and sends it back as a .honest Telegram document attachment.
 
 Environment variables required (set these in Railway, never hardcode them):
   BOT_TOKEN          - Telegram bot token from @BotFather
@@ -22,6 +21,7 @@ import time
 import logging
 import requests
 
+from honest_package import InvalidPdfError, make_honest_file
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
@@ -163,33 +163,12 @@ def lookup_file_id(requested_name: str):
     return None
 
 
-def download_note_file(drive_file_id: str) -> str:
-    """Download the raw HTML text of a note file from Drive."""
+def download_note_file(drive_file_id: str) -> bytes:
+    """Download and return the raw bytes of a PDF note file from Drive."""
     url = f"https://drive.google.com/uc?export=download&id={drive_file_id}"
     resp = requests.get(url, timeout=30)
     resp.raise_for_status()
-    return resp.text
-
-
-# ---------------------------------------------------------------------------
-# .honest file construction
-# ---------------------------------------------------------------------------
-
-def make_honest_file(html_text: str, arabic_name: str) -> str:
-    safe_name = arabic_name.replace('"', "&quot;")
-    if "<head>" in html_text:
-        html_text = html_text.replace(
-            "<head>",
-            f'<head>\n<meta name="honest-owner" content="{safe_name}">',
-            1,
-        )
-    else:
-        html_text = html_text.replace(
-            "<html",
-            f'<head><meta name="honest-owner" content="{safe_name}"></head>\n<html',
-            1,
-        )
-    return "<!--HONEST-LOCK\n" + html_text
+    return resp.content
 
 
 # ---------------------------------------------------------------------------
@@ -379,19 +358,28 @@ async def handle_filename_request(update: Update, context: ContextTypes.DEFAULT_
         return
 
     try:
-        html_text = download_note_file(drive_file_id)
+        pdf_bytes = download_note_file(drive_file_id)
+        honest_content = make_honest_file(
+            pdf_bytes=pdf_bytes,
+            owner_name=user["name"],
+            title=requested_name,
+        )
+    except InvalidPdfError:
+        logger.exception("Drive file %s is not a valid PDF", drive_file_id)
+        await update.message.reply_text(
+            "This note is not available as a PDF yet. Please message the admin."
+        )
+        return
     except Exception:
         logger.exception("Error downloading note file %s", drive_file_id)
         await update.message.reply_text("There was a network error, please try again.")
         return
 
-    honest_content = make_honest_file(html_text, user["name"])
     safe_filename = requested_name.replace("/", "_").replace("\\", "_")
-    file_bytes = honest_content.encode("utf-8")
 
     try:
         await update.message.reply_document(
-            document=file_bytes,
+            document=honest_content,
             filename=f"{safe_filename}.honest",
         )
     except Exception:
